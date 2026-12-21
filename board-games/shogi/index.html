@@ -1,0 +1,486 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shogi - Japanese Chess</title>
+<style>
+  body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background-color: #2b2623;
+    color: #f4ece1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 0;
+    padding: 20px;
+    user-select: none;
+  }
+  h1 {
+    margin: 0 0 10px 0;
+    letter-spacing: 2px;
+  }
+  #status {
+    font-size: 1.2rem;
+    margin-bottom: 15px;
+    padding: 8px 16px;
+    background-color: #3e3733;
+    border-radius: 6px;
+    font-weight: bold;
+  }
+  .game-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .hand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 54px;
+    width: 468px;
+    background-color: #c89654;
+    border: 3px solid #5c3a21;
+    border-radius: 6px;
+    padding: 6px 10px;
+    box-sizing: border-box;
+    flex-wrap: wrap;
+  }
+  .hand-label {
+    font-weight: bold;
+    color: #3a2210;
+    margin-right: 8px;
+    font-size: 0.9rem;
+  }
+  #board {
+    display: grid;
+    grid-template-columns: repeat(9, 52px);
+    grid-template-rows: repeat(9, 58px);
+    background-color: #deb068;
+    border: 4px solid #5c3a21;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.6);
+  }
+  .cell {
+    width: 52px;
+    height: 58px;
+    border: 1px solid #6e4726;
+    box-sizing: border-box;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    position: relative;
+    cursor: pointer;
+  }
+  .cell.selected {
+    background-color: rgba(255, 235, 59, 0.55);
+  }
+  .cell.valid-move::after {
+    content: '';
+    width: 14px;
+    height: 14px;
+    background-color: rgba(46, 125, 50, 0.75);
+    border-radius: 50%;
+    position: absolute;
+  }
+  .piece {
+    width: 40px;
+    height: 46px;
+    background-color: #f7dcb4;
+    color: #1a1a1a;
+    clip-path: polygon(50% 0%, 88% 20%, 100% 100%, 0% 100%, 12% 20%);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-weight: bold;
+    font-size: 1.25rem;
+    box-shadow: inset 0 -3px 0 #c29b61;
+    transition: transform 0.1s;
+    position: relative;
+  }
+  .piece.gote {
+    transform: rotate(180deg);
+  }
+  .piece.promoted {
+    color: #c62828;
+  }
+  .hand-piece {
+    cursor: pointer;
+    position: relative;
+  }
+  .hand-piece.selected {
+    outline: 3px solid #ffeb3b;
+  }
+  .count-badge {
+    position: absolute;
+    bottom: -2px;
+    right: -2px;
+    background: #2b2623;
+    color: #fff;
+    font-size: 0.7rem;
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  button {
+    margin-top: 15px;
+    padding: 8px 18px;
+    font-size: 1rem;
+    background-color: #8d5b34;
+    color: white;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  button:hover {
+    background-color: #a36b3f;
+  }
+  footer {
+    margin-top: 30px;
+    font-size: 1.1rem;
+    font-weight: bold;
+    color: #deb068;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+  <h1>将棋 SHOGI</h1>
+  <div id="status">Sente's Turn (Black / Bottom)</div>
+
+  <div class="game-container">
+    <div id="gote-hand" class="hand"><span class="hand-label">Gote Hand:</span></div>
+    <div id="board"></div>
+    <div id="sente-hand" class="hand"><span class="hand-label">Sente Hand:</span></div>
+  </div>
+
+  <button onclick="initGame()">Reset Game</button>
+
+  <footer>My brother came up with this idea!</footer>
+
+<script>
+  // Piece definitions: kanji, promoted kanji, canPromote
+  const PIECES = {
+    K: { name: '玉', prom: null, canProm: false },
+    R: { name: '飛', prom: '龍', canProm: true },
+    B: { name: '角', prom: '馬', canProm: true },
+    G: { name: '金', prom: null, canProm: false },
+    S: { name: '銀', prom: '全', canProm: true },
+    N: { name: '桂', prom: '圭', canProm: true },
+    L: { name: '香', prom: '杏', canProm: true },
+    P: { name: '歩', prom: 'と', canProm: true }
+  };
+
+  let board = [];
+  let hands = { sente: {}, gote: {} };
+  let turn = 'sente'; // 'sente' (bottom, moves up -r) or 'gote' (top, moves down +r)
+  let selected = null; // { type: 'board', r, c } or { type: 'hand', piece }
+  let validMoves = [];
+  let gameOver = false;
+
+  function initGame() {
+    board = Array(9).fill(null).map(() => Array(9).fill(null));
+    hands = { sente: {}, gote: {} };
+    turn = 'sente';
+    selected = null;
+    validMoves = [];
+    gameOver = false;
+
+    const setupRow = ['L', 'N', 'S', 'G', 'K', 'G', 'S', 'N', 'L'];
+    for (let c = 0; c < 9; c++) {
+      board[0][c] = { type: setupRow[c], owner: 'gote', promoted: false };
+      board[8][c] = { type: setupRow[c], owner: 'sente', promoted: false };
+      board[2][c] = { type: 'P', owner: 'gote', promoted: false };
+      board[6][c] = { type: 'P', owner: 'sente', promoted: false };
+    }
+    board[1][1] = { type: 'R', owner: 'gote', promoted: false };
+    board[1][7] = { type: 'B', owner: 'gote', promoted: false };
+    board[7][7] = { type: 'R', owner: 'sente', promoted: false };
+    board[7][1] = { type: 'B', owner: 'sente', promoted: false };
+
+    updateStatus();
+    render();
+  }
+
+  function updateStatus(msg) {
+    const statusEl = document.getElementById('status');
+    if (msg) {
+      statusEl.textContent = msg;
+    } else {
+      statusEl.textContent = turn === 'sente' 
+        ? "Sente's Turn (Bottom)" 
+        : "Gote's Turn (Top)";
+    }
+  }
+
+  function getValidMovesForBoardPiece(r, c) {
+    const p = board[r][c];
+    if (!p) return [];
+    const dir = p.owner === 'sente' ? -1 : 1;
+    const moves = [];
+
+    const addStep = (dr, dc) => {
+      const nr = r + dr * dir;
+      const nc = c + dc;
+      if (nr >= 0 && nr < 9 && nc >= 0 && nc < 9) {
+        if (!board[nr][nc] || board[nr][nc].owner !== p.owner) {
+          moves.push({ r: nr, c: nc });
+        }
+      }
+    };
+
+    const addSlide = (dr, dc) => {
+      let nr = r + dr * dir;
+      let nc = c + dc;
+      while (nr >= 0 && nr < 9 && nc >= 0 && nc < 9) {
+        if (!board[nr][nc]) {
+          moves.push({ r: nr, c: nc });
+        } else {
+          if (board[nr][nc].owner !== p.owner) {
+            moves.push({ r: nr, c: nc });
+          }
+          break;
+        }
+        nr += dr * dir;
+        nc += dc;
+      }
+    };
+
+    const goldMoves = () => {
+      addStep(1, -1); addStep(1, 0); addStep(1, 1);
+      addStep(0, -1);                addStep(0, 1);
+                      addStep(-1, 0);
+    };
+
+    if (p.promoted && ['S', 'N', 'L', 'P'].includes(p.type)) {
+      goldMoves();
+      return moves;
+    }
+
+    switch (p.type) {
+      case 'K':
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr !== 0 || dc !== 0) addStep(dr, dc);
+          }
+        }
+        break;
+      case 'G':
+        goldMoves();
+        break;
+      case 'S':
+        addStep(1, -1); addStep(1, 0); addStep(1, 1);
+        addStep(-1, -1);               addStep(-1, 1);
+        break;
+      case 'N':
+        addStep(2, -1); addStep(2, 1);
+        break;
+      case 'L':
+        addSlide(1, 0);
+        break;
+      case 'P':
+        addStep(1, 0);
+        break;
+      case 'R':
+        addSlide(1, 0); addSlide(-1, 0); addSlide(0, 1); addSlide(0, -1);
+        if (p.promoted) {
+          addStep(1, 1); addStep(1, -1); addStep(-1, 1); addStep(-1, -1);
+        }
+        break;
+      case 'B':
+        addSlide(1, 1); addSlide(1, -1); addSlide(-1, 1); addSlide(-1, -1);
+        if (p.promoted) {
+          addStep(1, 0); addStep(-1, 0); addStep(0, 1); addStep(0, -1);
+        }
+        break;
+    }
+    return moves;
+  }
+
+  function getValidDrops(pieceType) {
+    const moves = [];
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (board[r][c]) continue;
+
+        // Cannot drop where piece has no legal moves
+        if (turn === 'sente') {
+          if ((pieceType === 'P' || pieceType === 'L') && r === 0) continue;
+          if (pieceType === 'N' && r <= 1) continue;
+        } else {
+          if ((pieceType === 'P' || pieceType === 'L') && r === 8) continue;
+          if (pieceType === 'N' && r >= 7) continue;
+        }
+
+        // Nifu rule: cannot drop unpromoted pawn on a file with another unpromoted friendly pawn
+        if (pieceType === 'P') {
+          let hasPawnInCol = false;
+          for (let row = 0; row < 9; row++) {
+            const cell = board[row][c];
+            if (cell && cell.owner === turn && cell.type === 'P' && !cell.promoted) {
+              hasPawnInCol = true;
+              break;
+            }
+          }
+          if (hasPawnInCol) continue;
+        }
+
+        moves.push({ r, c });
+      }
+    }
+    return moves;
+  }
+
+  function handleCellClick(r, c) {
+    if (gameOver) return;
+
+    const isMoveTarget = validMoves.some(m => m.r === r && m.c === c);
+
+    if (selected && isMoveTarget) {
+      executeMove(r, c);
+      return;
+    }
+
+    const clickedPiece = board[r][c];
+    if (clickedPiece && clickedPiece.owner === turn) {
+      selected = { type: 'board', r, c };
+      validMoves = getValidMovesForBoardPiece(r, c);
+    } else {
+      selected = null;
+      validMoves = [];
+    }
+    render();
+  }
+
+  function handleHandClick(owner, pieceType) {
+    if (gameOver || owner !== turn) return;
+
+    if (selected && selected.type === 'hand' && selected.piece === pieceType) {
+      selected = null;
+      validMoves = [];
+    } else {
+      selected = { type: 'hand', piece: pieceType };
+      validMoves = getValidDrops(pieceType);
+    }
+    render();
+  }
+
+  function executeMove(toR, toC) {
+    if (selected.type === 'board') {
+      const { r: fromR, c: fromC } = selected;
+      const piece = board[fromR][fromC];
+      const target = board[toR][toC];
+
+      // Capture logic
+      if (target) {
+        if (target.type === 'K') {
+          board[toR][toC] = piece;
+          board[fromR][fromC] = null;
+          selected = null;
+          validMoves = [];
+          gameOver = true;
+          render();
+          updateStatus(`${turn === 'sente' ? 'Sente' : 'Gote'} Wins by Capturing the King!`);
+          return;
+        }
+        hands[turn][target.type] = (hands[turn][target.type] || 0) + 1;
+      }
+
+      // Promotion logic
+      if (!piece.promoted && PIECES[piece.type].canProm) {
+        const inPromoZone = turn === 'sente' ? (fromR <= 2 || toR <= 2) : (fromR >= 6 || toR >= 6);
+        const forcedPromo = turn === 'sente'
+          ? ((piece.type === 'P' || piece.type === 'L') && toR === 0) || (piece.type === 'N' && toR <= 1)
+          : ((piece.type === 'P' || piece.type === 'L') && toR === 8) || (piece.type === 'N' && toR >= 7);
+
+        if (forcedPromo) {
+          piece.promoted = true;
+        } else if (inPromoZone) {
+          if (confirm("Promote this piece?")) {
+            piece.promoted = true;
+          }
+        }
+      }
+
+      board[toR][toC] = piece;
+      board[fromR][fromC] = null;
+
+    } else if (selected.type === 'hand') {
+      const pieceType = selected.piece;
+      board[toR][toC] = { type: pieceType, owner: turn, promoted: false };
+      hands[turn][pieceType]--;
+      if (hands[turn][pieceType] <= 0) {
+        delete hands[turn][pieceType];
+      }
+    }
+
+    selected = null;
+    validMoves = [];
+    turn = turn === 'sente' ? 'gote' : 'sente';
+    updateStatus();
+    render();
+  }
+
+  function render() {
+    const boardEl = document.getElementById('board');
+    boardEl.innerHTML = '';
+
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        if (selected && selected.type === 'board' && selected.r === r && selected.c === c) {
+          cell.classList.add('selected');
+        }
+        if (validMoves.some(m => m.r === r && m.c === c)) {
+          cell.classList.add('valid-move');
+        }
+        cell.onclick = () => handleCellClick(r, c);
+
+        const p = board[r][c];
+        if (p) {
+          const pieceEl = document.createElement('div');
+          pieceEl.className = `piece ${p.owner} ${p.promoted ? 'promoted' : ''}`;
+          pieceEl.textContent = p.promoted ? PIECES[p.type].prom : PIECES[p.type].name;
+          cell.appendChild(pieceEl);
+        }
+        boardEl.appendChild(cell);
+      }
+    }
+
+    renderHand('sente');
+    renderHand('gote');
+  }
+
+  function renderHand(owner) {
+    const handEl = document.getElementById(`${owner}-hand`);
+    handEl.innerHTML = `<span class="hand-label">${owner === 'sente' ? 'Sente' : 'Gote'} Hand:</span>`;
+
+    for (const [type, count] of Object.entries(hands[owner])) {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'hand-piece';
+      if (selected && selected.type === 'hand' && selected.piece === type && turn === owner) {
+        wrapper.classList.add('selected');
+      }
+      wrapper.onclick = () => handleHandClick(owner, type);
+
+      const pieceEl = document.createElement('div');
+      pieceEl.className = `piece ${owner}`;
+      pieceEl.textContent = PIECES[type].name;
+      wrapper.appendChild(pieceEl);
+
+      if (count > 1) {
+        const badge = document.createElement('span');
+        badge.className = 'count-badge';
+        badge.textContent = count;
+        wrapper.appendChild(badge);
+      }
+      handEl.appendChild(wrapper);
+    }
+  }
+
+  initGame();
+</script>
+</body>
+</html>
