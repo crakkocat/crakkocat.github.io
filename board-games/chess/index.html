@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Chess — Online Local Lobby</title>
   <script src="https://cloudflare.com"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.17.0/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
   <style>
     :root {
       --bg-main: #302e2b;
@@ -182,7 +182,6 @@
     .light .coord-rank, .light .coord-file { color: var(--sq-dark); }
     .dark .coord-rank, .dark .coord-file { color: var(--sq-light); }
 
-    /* Sidebar */
     .sidebar {
       background: var(--bg-panel);
       border-radius: 6px;
@@ -207,7 +206,6 @@
       margin-top: 4px;
     }
 
-    /* Online Lobby Section */
     .lobby-box {
       padding: 12px 14px;
       border-bottom: 1px solid #383531;
@@ -363,7 +361,6 @@
       <div class="status-banner" id="status">White to move</div>
     </div>
 
-    <!-- Regional Online Lobby -->
     <div class="lobby-box">
       <div class="lobby-inputs">
         <input type="text" id="player-name" placeholder="Your Name" maxlength="16" />
@@ -402,17 +399,15 @@
   let legalMoves = [];
   let isFlipped = false;
 
-  // Online multiplayer state
   let peer = null;
   let conn = null;
   let mqttClient = null;
   let beaconTimer = null;
   let myPeerId = null;
-  let myColor = null; // 'w' or 'b' in online mode, null in local mode
+  let myColor = null;
   let opponentName = "Opponent";
   const nearbyPlayers = new Map();
 
-  // Auto-fill friendly name & regional timezone/city
   const defaultTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Global";
   const cityGuess = defaultTz.split("/").pop().replace(/_/g, " ");
   nameInput.value = "Player-" + Math.floor(100 + Math.random() * 900);
@@ -488,8 +483,6 @@
 
   function handleSquareClick(square) {
     if (game.game_over()) return;
-
-    // Prevent moving opponent's pieces in an online match
     if (conn && conn.open && game.turn() !== myColor) return;
 
     const move = legalMoves.find(m => m.to === square);
@@ -570,9 +563,13 @@
     }
   }
 
-  // --- ONLINE MATCHMAKING (PeerJS + Public MQTT Regional Topic) ---
   function goOnline() {
     if (peer) return;
+    if (typeof Peer === "undefined" || typeof mqtt === "undefined") {
+      statusEl.textContent = "Network libraries blocked or offline.";
+      return;
+    }
+
     onlineBtn.disabled = true;
     onlineBtn.textContent = "Connecting to Area Lobby...";
 
@@ -584,7 +581,6 @@
       startRegionalDiscovery();
     });
 
-    // Incoming challenge from another player
     peer.on("connection", (incomingConn) => {
       if (conn && conn.open) {
         incomingConn.close();
@@ -594,7 +590,8 @@
     });
 
     peer.on("error", (err) => {
-      statusEl.textContent = "Connection error: " + err.type;
+      statusEl.textContent = "Peer error: " + err.type;
+      peer = null;
       onlineBtn.disabled = false;
       onlineBtn.textContent = "🌐 Retry Online";
     });
@@ -604,15 +601,20 @@
     const cleanArea = (areaInput.value.trim() || "global").toLowerCase().replace(/[^a-z0-9]/g, "-");
     const topic = `chess-html-lobby/area/${cleanArea}`;
 
-    mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt");
+    mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt", {
+      reconnectPeriod: 3000,
+      connectTimeout: 8000
+    });
 
     mqttClient.on("connect", () => {
       mqttClient.subscribe(topic);
       broadcastPresence(topic);
+      renderNearbyList();
+      if (beaconTimer) clearInterval(beaconTimer);
       beaconTimer = setInterval(() => {
-        if (!conn || !conn.open) broadcastPresence(topic);
+        broadcastPresence(topic);
         renderNearbyList();
-      }, 3000);
+      }, 2500);
     });
 
     mqttClient.on("message", (t, payload) => {
@@ -644,11 +646,11 @@
   function renderNearbyList() {
     const now = Date.now();
     for (const [id, info] of nearbyPlayers.entries()) {
-      if (now - info.lastSeen > 9000) nearbyPlayers.delete(id);
+      if (now - info.lastSeen > 8000) nearbyPlayers.delete(id);
     }
 
     if (nearbyPlayers.size === 0) {
-      nearbyListEl.innerHTML = `<div class="nearby-sub" style="text-align:center; padding: 4px;">Searching for players in "${areaInput.value || "your area"}"...</div>`;
+      nearbyListEl.innerHTML = `<div class="nearby-sub" style="text-align:center; padding: 4px;">Online as <strong>${escapeHtml(nameInput.value)}</strong> in "${escapeHtml(areaInput.value)}". Waiting for others...</div>`;
       return;
     }
 
@@ -675,7 +677,7 @@
 
   function challengePlayer(targetPeerId, targetName) {
     opponentName = targetName;
-    const outgoingConn = peer.connect(targetPeerId);
+    const outgoingConn = peer.connect(targetPeerId, { reliable: true });
     setupConnection(outgoingConn, "w");
   }
 
