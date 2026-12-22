@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chess — Online Local Lobby</title>
+  <script src="https://cloudflare.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.17.0/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg-main: #302e2b;
+      --bg-panel: #262421;
+      --bg-card: #2b2926;
+      --bg-hover: #383531;
+      --sq-light: #ebecd0;
+      --sq-dark: #739552;
+      --sq-highlight: rgba(255, 255, 51, 0.5);
+      --sq-check: radial-gradient(circle, rgba(255, 0, 0, 0.85) 0%, rgba(255, 0, 0, 0) 70%);
+      --btn-green: #81b64c;
+      --btn-green-hover: #a3d160;
+      --text-main: #ffffff;
+      --text-muted: #bababa;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    body {
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+
+    .app-container {
+      display: flex;
+      gap: 24px;
+      max-width: 1040px;
+      width: 100%;
+      justify-content: center;
+      align-items: flex-start;
+      flex-wrap: wrap;
+    }
+
+    .board-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .player-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--bg-panel);
+      padding: 10px 14px;
+      border-radius: 6px;
+    }
+
+    .player-info {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+    }
+
+    .badge {
+      font-size: 11px;
+      background: #383531;
+      color: var(--text-muted);
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+
+    .avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      background: #45423e;
+    }
+
+    .board {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      grid-template-rows: repeat(8, 1fr);
+      width: min(85vw, 560px);
+      height: min(85vw, 560px);
+      border-radius: 4px;
+      overflow: hidden;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      user-select: none;
+    }
+
+    .square {
+      position: relative;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-size: clamp(32px, 7.5vw, 54px);
+      cursor: pointer;
+    }
+
+    .square.light { background-color: var(--sq-light); }
+    .square.dark { background-color: var(--sq-dark); }
+
+    .square.selected::after,
+    .square.last-move::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: var(--sq-highlight);
+      pointer-events: none;
+    }
+
+    .square.in-check {
+      background-image: var(--sq-check);
+    }
+
+    .square.legal-move::before {
+      content: "";
+      width: 28%;
+      height: 28%;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.2);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .square.legal-capture::before {
+      content: "";
+      position: absolute;
+      width: 84%;
+      height: 84%;
+      border-radius: 50%;
+      border: 5px solid rgba(0, 0, 0, 0.2);
+      background: transparent;
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .piece {
+      z-index: 1;
+      line-height: 1;
+    }
+    .piece.white {
+      color: #ffffff;
+      text-shadow: 0 2px 3px rgba(0, 0, 0, 0.65), 0 0 1px #000;
+    }
+    .piece.black {
+      color: #1c1b19;
+      text-shadow: 0 1px 1px rgba(255, 255, 255, 0.25);
+    }
+
+    .coord-rank {
+      position: absolute;
+      top: 3px;
+      left: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      pointer-events: none;
+    }
+    .coord-file {
+      position: absolute;
+      bottom: 2px;
+      right: 4px;
+      font-size: 11px;
+      font-weight: 700;
+      pointer-events: none;
+    }
+    .light .coord-rank, .light .coord-file { color: var(--sq-dark); }
+    .dark .coord-rank, .dark .coord-file { color: var(--sq-light); }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--bg-panel);
+      border-radius: 6px;
+      width: min(85vw, 350px);
+      height: min(85vw, 668px);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    .sidebar-header {
+      padding: 14px 16px;
+      border-bottom: 1px solid #383531;
+      text-align: center;
+    }
+
+    .status-banner {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--btn-green);
+      margin-top: 4px;
+    }
+
+    /* Online Lobby Section */
+    .lobby-box {
+      padding: 12px 14px;
+      border-bottom: 1px solid #383531;
+      background: #211f1c;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .lobby-inputs {
+      display: flex;
+      gap: 6px;
+    }
+
+    input {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 4px;
+      border: 1px solid #383531;
+      background: var(--bg-card);
+      color: #fff;
+      font-size: 13px;
+    }
+
+    input:focus {
+      outline: none;
+      border-color: var(--btn-green);
+    }
+
+    .nearby-list {
+      max-height: 115px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .nearby-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--bg-card);
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 13px;
+    }
+
+    .nearby-meta {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .nearby-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .btn-join {
+      flex: 0 0 auto;
+      padding: 5px 10px;
+      font-size: 12px;
+      background: var(--btn-green);
+      color: #fff;
+    }
+
+    .move-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 0;
+      font-size: 14px;
+    }
+
+    .move-row {
+      display: grid;
+      grid-template-columns: 45px 1fr 1fr;
+      padding: 6px 16px;
+    }
+
+    .move-row:nth-child(odd) {
+      background: var(--bg-card);
+    }
+
+    .move-num { color: var(--text-muted); }
+    .move-san { font-weight: 600; }
+
+    .controls {
+      padding: 14px;
+      border-top: 1px solid #383531;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      flex: 1;
+      padding: 10px;
+      border: none;
+      border-radius: 5px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .btn-primary {
+      background: var(--btn-green);
+      color: #fff;
+      box-shadow: 0 3px 0 #537830;
+    }
+    .btn-primary:hover { background: var(--btn-green-hover); }
+
+    .btn-secondary {
+      background: #383531;
+      color: var(--text-muted);
+    }
+    .btn-secondary:hover {
+      background: #47433e;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+
+<div class="app-container">
+  <div class="board-section">
+    <div class="player-bar">
+      <div class="player-info">
+        <div class="avatar" id="top-avatar">♚</div>
+        <span id="top-name">Black</span>
+        <span class="badge" id="top-badge">Local</span>
+      </div>
+    </div>
+
+    <div class="board" id="board"></div>
+
+    <div class="player-bar">
+      <div class="player-info">
+        <div class="avatar" id="bottom-avatar">♔</div>
+        <span id="bottom-name">White</span>
+        <span class="badge" id="bottom-badge">You</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="sidebar">
+    <div class="sidebar-header">
+      <h2>Play Chess</h2>
+      <div class="status-banner" id="status">White to move</div>
+    </div>
+
+    <!-- Regional Online Lobby -->
+    <div class="lobby-box">
+      <div class="lobby-inputs">
+        <input type="text" id="player-name" placeholder="Your Name" maxlength="16" />
+        <input type="text" id="area-tag" placeholder="Area / City" maxlength="24" />
+      </div>
+      <button class="btn-primary" id="online-btn">🌐 Go Online (Find Area Players)</button>
+      <div class="nearby-list" id="nearby-list">
+        <div class="nearby-sub" style="text-align:center; padding: 4px;">
+          Offline mode. Click above to find nearby players.
+        </div>
+      </div>
+    </div>
+
+    <div class="move-list" id="move-list"></div>
+
+    <div class="controls">
+      <div class="btn-row">
+        <button class="btn-secondary" id="new-game-btn">New Local Game</button>
+        <button class="btn-secondary" id="flip-btn">⇅ Flip Board</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const game = new Chess();
+  const boardEl = document.getElementById("board");
+  const statusEl = document.getElementById("status");
+  const moveListEl = document.getElementById("move-list");
+  const nearbyListEl = document.getElementById("nearby-list");
+  const nameInput = document.getElementById("player-name");
+  const areaInput = document.getElementById("area-tag");
+  const onlineBtn = document.getElementById("online-btn");
+
+  let selectedSquare = null;
+  let legalMoves = [];
+  let isFlipped = false;
+
+  // Online multiplayer state
+  let peer = null;
+  let conn = null;
+  let mqttClient = null;
+  let beaconTimer = null;
+  let myPeerId = null;
+  let myColor = null; // 'w' or 'b' in online mode, null in local mode
+  let opponentName = "Opponent";
+  const nearbyPlayers = new Map();
+
+  // Auto-fill friendly name & regional timezone/city
+  const defaultTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Global";
+  const cityGuess = defaultTz.split("/").pop().replace(/_/g, " ");
+  nameInput.value = "Player-" + Math.floor(100 + Math.random() * 900);
+  areaInput.value = cityGuess;
+
+  const pieceIcons = { p: "♟", r: "♜", n: "♞", b: "♝", q: "♛", k: "♚" };
+  const files = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const ranks = ["8", "7", "6", "5", "4", "3", "2", "1"];
+
+  function renderBoard() {
+    boardEl.innerHTML = "";
+    const boardState = game.board();
+    const history = game.history({ verbose: true });
+    const lastMove = history[history.length - 1];
+
+    const displayRanks = isFlipped ? [...ranks].reverse() : ranks;
+    const displayFiles = isFlipped ? [...files].reverse() : files;
+
+    displayRanks.forEach((rank, rIdx) => {
+      displayFiles.forEach((file, fIdx) => {
+        const squareName = file + rank;
+        const origR = ranks.indexOf(rank);
+        const origF = files.indexOf(file);
+        const isLight = (origR + origF) % 2 === 0;
+
+        const sqEl = document.createElement("div");
+        sqEl.className = `square ${isLight ? "light" : "dark"}`;
+        sqEl.dataset.square = squareName;
+
+        if (selectedSquare === squareName) sqEl.classList.add("selected");
+        if (lastMove && (lastMove.from === squareName || lastMove.to === squareName)) {
+          sqEl.classList.add("last-move");
+        }
+
+        const moveMatch = legalMoves.find(m => m.to === squareName);
+        if (moveMatch) {
+          sqEl.classList.add(moveMatch.captured ? "legal-capture" : "legal-move");
+        }
+
+        if (fIdx === 0) {
+          const rankLabel = document.createElement("span");
+          rankLabel.className = "coord-rank";
+          rankLabel.textContent = rank;
+          sqEl.appendChild(rankLabel);
+        }
+        if (rIdx === 7) {
+          const fileLabel = document.createElement("span");
+          fileLabel.className = "coord-file";
+          fileLabel.textContent = file;
+          sqEl.appendChild(fileLabel);
+        }
+
+        const piece = boardState[origR][origF];
+        if (piece) {
+          const pieceEl = document.createElement("span");
+          pieceEl.className = `piece ${piece.color === "w" ? "white" : "black"}`;
+          pieceEl.textContent = pieceIcons[piece.type];
+          sqEl.appendChild(pieceEl);
+
+          if (piece.type === "k" && piece.color === game.turn() && game.in_check()) {
+            sqEl.classList.add("in-check");
+          }
+        }
+
+        sqEl.addEventListener("click", () => handleSquareClick(squareName));
+        boardEl.appendChild(sqEl);
+      });
+    });
+
+    updateSidebar();
+    updatePlayerBars();
+  }
+
+  function handleSquareClick(square) {
+    if (game.game_over()) return;
+
+    // Prevent moving opponent's pieces in an online match
+    if (conn && conn.open && game.turn() !== myColor) return;
+
+    const move = legalMoves.find(m => m.to === square);
+    if (move) {
+      const moveObj = { from: selectedSquare, to: square, promotion: "q" };
+      game.move(moveObj);
+      selectedSquare = null;
+      legalMoves = [];
+      renderBoard();
+
+      if (conn && conn.open) {
+        conn.send({ type: "move", move: moveObj });
+      }
+      return;
+    }
+
+    const piece = game.get(square);
+    if (piece && piece.color === game.turn()) {
+      selectedSquare = square;
+      legalMoves = game.moves({ square, verbose: true });
+    } else {
+      selectedSquare = null;
+      legalMoves = [];
+    }
+    renderBoard();
+  }
+
+  function updateSidebar() {
+    if (game.in_checkmate()) {
+      const winner = game.turn() === "w" ? "Black" : "White";
+      statusEl.textContent = `Checkmate! ${winner} wins`;
+    } else if (game.in_draw()) {
+      statusEl.textContent = "Game drawn";
+    } else {
+      const turn = game.turn() === "w" ? "White" : "Black";
+      const tag = conn && conn.open ? (game.turn() === myColor ? " (Your turn)" : " (Waiting)") : "";
+      statusEl.textContent = `${turn} to move${game.in_check() ? " — Check!" : ""}${tag}`;
+    }
+
+    const history = game.history();
+    moveListEl.innerHTML = "";
+    for (let i = 0; i < history.length; i += 2) {
+      const row = document.createElement("div");
+      row.className = "move-row";
+      row.innerHTML = `<span class="move-num">${i / 2 + 1}.</span> <span class="move-san">${history[i]}</span> <span class="move-san">${history[i + 1] || ""}</span>`;
+      moveListEl.appendChild(row);
+    }
+    moveListEl.scrollTop = moveListEl.scrollHeight;
+  }
+
+  function updatePlayerBars() {
+    const topName = document.getElementById("top-name");
+    const bottomName = document.getElementById("bottom-name");
+    const topAvatar = document.getElementById("top-avatar");
+    const bottomAvatar = document.getElementById("bottom-avatar");
+    const topBadge = document.getElementById("top-badge");
+    const bottomBadge = document.getElementById("bottom-badge");
+
+    const myName = nameInput.value.trim() || "You";
+    const oppName = conn && conn.open ? opponentName : "Local";
+
+    if (isFlipped) {
+      topName.textContent = myColor === "w" ? myName : (myColor === "b" ? oppName : "White");
+      topAvatar.textContent = "♔";
+      topBadge.textContent = myColor === "w" ? "You" : oppName;
+
+      bottomName.textContent = myColor === "b" ? myName : (myColor === "w" ? oppName : "Black");
+      bottomAvatar.textContent = "♚";
+      bottomBadge.textContent = myColor === "b" ? "You" : "Local";
+    } else {
+      topName.textContent = myColor === "b" ? myName : (myColor === "w" ? oppName : "Black");
+      topAvatar.textContent = "♚";
+      topBadge.textContent = myColor === "b" ? "You" : oppName;
+
+      bottomName.textContent = myColor === "w" ? myName : (myColor === "b" ? oppName : "White");
+      bottomAvatar.textContent = "♔";
+      bottomBadge.textContent = myColor === "w" ? "You" : "Local";
+    }
+  }
+
+  // --- ONLINE MATCHMAKING (PeerJS + Public MQTT Regional Topic) ---
+  function goOnline() {
+    if (peer) return;
+    onlineBtn.disabled = true;
+    onlineBtn.textContent = "Connecting to Area Lobby...";
+
+    peer = new Peer();
+
+    peer.on("open", (id) => {
+      myPeerId = id;
+      onlineBtn.textContent = "🟢 Online in Area Lobby";
+      startRegionalDiscovery();
+    });
+
+    // Incoming challenge from another player
+    peer.on("connection", (incomingConn) => {
+      if (conn && conn.open) {
+        incomingConn.close();
+        return;
+      }
+      setupConnection(incomingConn, "b");
+    });
+
+    peer.on("error", (err) => {
+      statusEl.textContent = "Connection error: " + err.type;
+      onlineBtn.disabled = false;
+      onlineBtn.textContent = "🌐 Retry Online";
+    });
+  }
+
+  function startRegionalDiscovery() {
+    const cleanArea = (areaInput.value.trim() || "global").toLowerCase().replace(/[^a-z0-9]/g, "-");
+    const topic = `chess-html-lobby/area/${cleanArea}`;
+
+    mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt");
+
+    mqttClient.on("connect", () => {
+      mqttClient.subscribe(topic);
+      broadcastPresence(topic);
+      beaconTimer = setInterval(() => {
+        if (!conn || !conn.open) broadcastPresence(topic);
+        renderNearbyList();
+      }, 3000);
+    });
+
+    mqttClient.on("message", (t, payload) => {
+      try {
+        const data = JSON.parse(payload.toString());
+        if (data.peerId && data.peerId !== myPeerId) {
+          nearbyPlayers.set(data.peerId, {
+            name: data.name || "Player",
+            area: data.area || cleanArea,
+            busy: !!data.busy,
+            lastSeen: Date.now()
+          });
+          renderNearbyList();
+        }
+      } catch (e) {}
+    });
+  }
+
+  function broadcastPresence(topic) {
+    if (!mqttClient || !mqttClient.connected || !myPeerId) return;
+    mqttClient.publish(topic, JSON.stringify({
+      peerId: myPeerId,
+      name: nameInput.value.trim() || "Player",
+      area: areaInput.value.trim() || "Area",
+      busy: !!(conn && conn.open)
+    }));
+  }
+
+  function renderNearbyList() {
+    const now = Date.now();
+    for (const [id, info] of nearbyPlayers.entries()) {
+      if (now - info.lastSeen > 9000) nearbyPlayers.delete(id);
+    }
+
+    if (nearbyPlayers.size === 0) {
+      nearbyListEl.innerHTML = `<div class="nearby-sub" style="text-align:center; padding: 4px;">Searching for players in "${areaInput.value || "your area"}"...</div>`;
+      return;
+    }
+
+    nearbyListEl.innerHTML = "";
+    nearbyPlayers.forEach((info, id) => {
+      const item = document.createElement("div");
+      item.className = "nearby-item";
+      item.innerHTML = `
+        <div class="nearby-meta">
+          <strong>${escapeHtml(info.name)}</strong>
+          <span class="nearby-sub">${escapeHtml(info.area)} • ${info.busy ? "In Game" : "Available"}</span>
+        </div>
+      `;
+      if (!info.busy && (!conn || !conn.open)) {
+        const joinBtn = document.createElement("button");
+        joinBtn.className = "btn-join";
+        joinBtn.textContent = "Play";
+        joinBtn.onclick = () => challengePlayer(id, info.name);
+        item.appendChild(joinBtn);
+      }
+      nearbyListEl.appendChild(item);
+    });
+  }
+
+  function challengePlayer(targetPeerId, targetName) {
+    opponentName = targetName;
+    const outgoingConn = peer.connect(targetPeerId);
+    setupConnection(outgoingConn, "w");
+  }
+
+  function setupConnection(connection, assignedColor) {
+    conn = connection;
+    myColor = assignedColor;
+    isFlipped = myColor === "b";
+
+    conn.on("open", () => {
+      game.reset();
+      selectedSquare = null;
+      legalMoves = [];
+      conn.send({ type: "hello", name: nameInput.value.trim() || "Player" });
+      renderBoard();
+    });
+
+    conn.on("data", (data) => {
+      if (data.type === "hello") {
+        opponentName = data.name;
+        updatePlayerBars();
+      } else if (data.type === "move") {
+        game.move(data.move);
+        selectedSquare = null;
+        legalMoves = [];
+        renderBoard();
+      } else if (data.type === "reset") {
+        game.reset();
+        selectedSquare = null;
+        legalMoves = [];
+        renderBoard();
+      }
+    });
+
+    conn.on("close", () => {
+      statusEl.textContent = `${opponentName} disconnected.`;
+      conn = null;
+      myColor = null;
+      updatePlayerBars();
+    });
+  }
+
+  function escapeHtml(str) {
+    return str.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  onlineBtn.addEventListener("click", goOnline);
+
+  document.getElementById("new-game-btn").addEventListener("click", () => {
+    game.reset();
+    selectedSquare = null;
+    legalMoves = [];
+    if (conn && conn.open) conn.send({ type: "reset" });
+    renderBoard();
+  });
+
+  document.getElementById("flip-btn").addEventListener("click", () => {
+    isFlipped = !isFlipped;
+    renderBoard();
+  });
+
+  renderBoard();
+</script>
+</body>
+</html>
